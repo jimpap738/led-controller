@@ -1,6 +1,6 @@
 
 
-Led controller v2 · HTML
+Led controller v3 · HTML
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -42,17 +42,45 @@ Led controller v2 · HTML
     box-shadow: 0 20px 60px rgba(0,0,0,0.4);
   }
   .card.strip2 { border: 1px solid rgba(0,184,169,0.3); }
-  h1 {
-    font-size: 18px;
-    margin: 0 0 4px;
+ 
+  .headerRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
   }
+  h1 { font-size: 18px; margin: 0; }
+ 
+  .swatchPreview {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    border: 2px solid rgba(255,255,255,0.15);
+    background: #444;
+    flex-shrink: 0;
+  }
+ 
   .status {
     font-size: 13px;
     color: var(--muted);
     margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .status.connected { color: #4ade80; }
   .status.error { color: #f87171; }
+  .onoff-pill {
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #333;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .onoff-pill.on { background: #1f5f3a; color: #4ade80; }
+  .onoff-pill.off { background: #5f1f1f; color: #f87171; }
+ 
   button {
     font-family: inherit;
     border: none;
@@ -87,6 +115,7 @@ Led controller v2 · HTML
     background: #262a33;
     color: var(--text);
   }
+  .onoff.active-state { outline: 2px solid var(--accent); }
  
   label {
     display: block;
@@ -156,8 +185,14 @@ Led controller v2 · HTML
 <div class="wrap">
  
   <div class="card strip1" id="card1">
-    <h1>LED Strip 1</h1>
-    <div class="status" id="status1">Not connected</div>
+    <div class="headerRow">
+      <h1>LED Strip 1</h1>
+      <div class="swatchPreview" id="preview1"></div>
+    </div>
+    <div class="status" id="status1">
+      <span>Not connected</span>
+      <span class="onoff-pill" id="pill1" style="display:none"></span>
+    </div>
     <button class="connectBtn" id="connectBtn1">Connect to Strip 1</button>
     <div class="row">
       <button class="onoff" id="onBtn1" disabled>Turn On</button>
@@ -174,8 +209,14 @@ Led controller v2 · HTML
   </div>
  
   <div class="card strip2" id="card2">
-    <h1>LED Strip 2</h1>
-    <div class="status" id="status2">Not connected</div>
+    <div class="headerRow">
+      <h1>LED Strip 2</h1>
+      <div class="swatchPreview" id="preview2"></div>
+    </div>
+    <div class="status" id="status2">
+      <span>Not connected</span>
+      <span class="onoff-pill" id="pill2" style="display:none"></span>
+    </div>
     <button class="connectBtn" id="connectBtn2">Connect to Strip 2</button>
     <div class="row">
       <button class="onoff" id="onBtn2" disabled>Turn On</button>
@@ -198,7 +239,10 @@ const SERVICE_UUID = 0xff01;
 const WRITE_UUID = 0xff03;
 const NOTIFY_UUID = 0xff02;
  
-const APP_DEVICE_HEADER = 0xA0;
+const APP_TO_DEVICE_HEADER = 0xA0;
+const DEVICE_TO_APP_HEADER = 0xA1;
+ 
+const CMD_READ_STATUS = 0x10;
 const CMD_LIGHT_SWITCH = 0x11;
 const CMD_LIGHT_COLOR = 0x15;
 const CMD_LIGHT_BRIGHTNESS = 0x13;
@@ -222,7 +266,7 @@ function crc16(bytes) {
  
 function pack(cmdType, payload) {
   const packet = new Uint8Array(payload.length + 5);
-  packet[0] = APP_DEVICE_HEADER;
+  packet[0] = APP_TO_DEVICE_HEADER;
   packet[1] = cmdType;
   packet[2] = payload.length + 3;
   packet.set(payload, 3);
@@ -232,11 +276,17 @@ function pack(cmdType, payload) {
   return packet;
 }
  
-// Build a controller instance bound to a numeric suffix (1 or 2)
+function toHex(r,g,b) {
+  return '#' + [r,g,b].map(v => v.toString(16).padStart(2,'0')).join('');
+}
+ 
 function makeController(n) {
   const state = { writeChar: null, device: null };
  
   const statusEl = document.getElementById('status' + n);
+  const statusTextEl = statusEl.querySelector('span');
+  const pillEl = document.getElementById('pill' + n);
+  const previewEl = document.getElementById('preview' + n);
   const logEl = document.getElementById('log' + n);
   const connectBtn = document.getElementById('connectBtn' + n);
   const onBtn = document.getElementById('onBtn' + n);
@@ -250,12 +300,46 @@ function makeController(n) {
     logEl.textContent = msg + '\n' + logEl.textContent;
   }
  
+  function updateOnOffPill(isOn) {
+    pillEl.style.display = 'inline-block';
+    pillEl.textContent = isOn ? 'ON' : 'OFF';
+    pillEl.className = 'onoff-pill ' + (isOn ? 'on' : 'off');
+    onBtn.classList.toggle('active-state', isOn);
+    offBtn.classList.toggle('active-state', !isOn);
+  }
+ 
+  function parseIncoming(bytes) {
+    if (bytes.length < 5 || bytes[0] !== DEVICE_TO_APP_HEADER) return;
+    const cmdType = bytes[1];
+    const len = bytes[2];
+    const payload = bytes.slice(3, 3 + (len - 3));
+ 
+    if (cmdType === CMD_READ_STATUS) {
+      const isOn = payload[0] === 1;
+      const bright = payload[3];
+      const r = payload[6], g = payload[7], b = payload[8];
+ 
+      updateOnOffPill(isOn);
+      brightness.value = bright;
+      brightnessVal.textContent = bright + '%';
+      const hex = toHex(r, g, b);
+      colorPicker.value = hex;
+      previewEl.style.background = hex;
+ 
+      log('State synced: ' + (isOn ? 'ON' : 'OFF') + ', ' + bright + '%, ' + hex);
+    }
+  }
+ 
   QUICK_COLORS.forEach(([r,g,b]) => {
     const btn = document.createElement('button');
     btn.className = 'swatch';
     btn.style.background = `rgb(${r},${g},${b})`;
     if (r===0 && g===0 && b===0) btn.style.border = '1px solid #444';
-    btn.addEventListener('click', () => sendPacket(pack(CMD_LIGHT_COLOR, new Uint8Array([r,g,b,0xFF]))));
+    btn.addEventListener('click', () => {
+      sendPacket(pack(CMD_LIGHT_COLOR, new Uint8Array([r,g,b,0xFF])));
+      previewEl.style.background = toHex(r,g,b);
+      colorPicker.value = toHex(r,g,b);
+    });
     colorsEl.appendChild(btn);
   });
  
@@ -271,7 +355,7 @@ function makeController(n) {
  
   connectBtn.addEventListener('click', async () => {
     if (!navigator.bluetooth) {
-      statusEl.textContent = 'Web Bluetooth not supported (use Chrome or Edge)';
+      statusTextEl.textContent = 'Web Bluetooth not supported (use Chrome or Edge)';
       statusEl.className = 'status error';
       return;
     }
@@ -281,7 +365,7 @@ function makeController(n) {
         filters: [{ services: [SERVICE_UUID] }],
         optionalServices: [SERVICE_UUID]
       });
-      log('Selected: ' + state.device.name + ' (' + state.device.id.slice(0,8) + ')');
+      log('Selected: ' + state.device.name);
       const server = await state.device.gatt.connect();
       const service = await server.getPrimaryService(SERVICE_UUID);
       state.writeChar = await service.getCharacteristic(WRITE_UUID);
@@ -292,20 +376,26 @@ function makeController(n) {
         notifyChar.addEventListener('characteristicvaluechanged', (e) => {
           const val = new Uint8Array(e.target.value.buffer);
           log('Notify: ' + Array.from(val).map(b => b.toString(16).padStart(2,'0')).join(' '));
+          parseIncoming(val);
         });
       } catch (e) {
         log('Notify setup skipped: ' + e.message);
       }
  
-      statusEl.textContent = 'Connected: ' + state.device.name;
+      statusTextEl.textContent = 'Connected: ' + state.device.name;
       statusEl.className = 'status connected';
       [onBtn, offBtn, colorPicker, brightness].forEach(el => el.disabled = false);
       connectBtn.textContent = 'Connected';
       connectBtn.disabled = true;
  
+      // Ask the device to report its current state
+      await new Promise(r => setTimeout(r, 300));
+      sendPacket(pack(CMD_READ_STATUS, new Uint8Array([1])));
+ 
       state.device.addEventListener('gattserverdisconnected', () => {
-        statusEl.textContent = 'Disconnected';
+        statusTextEl.textContent = 'Disconnected';
         statusEl.className = 'status error';
+        pillEl.style.display = 'none';
         connectBtn.textContent = 'Connect to Strip ' + n;
         connectBtn.disabled = false;
         [onBtn, offBtn, colorPicker, brightness].forEach(el => el.disabled = true);
@@ -314,13 +404,19 @@ function makeController(n) {
  
     } catch (e) {
       log('Connection error: ' + e.message);
-      statusEl.textContent = 'Connection failed';
+      statusTextEl.textContent = 'Connection failed';
       statusEl.className = 'status error';
     }
   });
  
-  onBtn.addEventListener('click', () => sendPacket(pack(CMD_LIGHT_SWITCH, new Uint8Array([1]))));
-  offBtn.addEventListener('click', () => sendPacket(pack(CMD_LIGHT_SWITCH, new Uint8Array([0]))));
+  onBtn.addEventListener('click', () => {
+    sendPacket(pack(CMD_LIGHT_SWITCH, new Uint8Array([1])));
+    updateOnOffPill(true);
+  });
+  offBtn.addEventListener('click', () => {
+    sendPacket(pack(CMD_LIGHT_SWITCH, new Uint8Array([0])));
+    updateOnOffPill(false);
+  });
  
   colorPicker.addEventListener('input', () => {
     const hex = colorPicker.value;
@@ -328,6 +424,7 @@ function makeController(n) {
     const g = parseInt(hex.slice(3,5), 16);
     const b = parseInt(hex.slice(5,7), 16);
     sendPacket(pack(CMD_LIGHT_COLOR, new Uint8Array([r, g, b, 0xFF])));
+    previewEl.style.background = hex;
   });
  
   brightness.addEventListener('change', () => {
